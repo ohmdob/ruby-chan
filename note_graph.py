@@ -634,6 +634,119 @@ class NoteGraph:
         finally:
             conn.close()
 
+    def chat_with_rag(self, message: str, conversation_history: List[Dict] = None, context_limit: int = 5) -> Dict:
+        """Chat with RAG (Retrieval-Augmented Generation) using Graph Notes as context."""
+        if conversation_history is None:
+            conversation_history = []
+
+        try:
+            # Retrieve relevant notes using semantic search
+            relevant_notes = self.semantic_search(message, limit=context_limit)
+
+            # Build context from retrieved notes
+            context = self._build_context_from_notes(relevant_notes)
+
+            # Create system prompt for Ruby AI assistant
+            system_prompt = """You are Ruby, an AI assistant specialized in helping users with their knowledge graph notes. You have access to the user's personal notes through a RAG (Retrieval-Augmented Generation) system.
+
+Your role is to:
+1. Help users understand and organize their notes
+2. Answer questions based on their note content
+3. Suggest connections between different notes
+4. Assist with Ruby programming and general knowledge
+5. Help users discover insights from their knowledge graph
+
+When responding:
+- Use the provided context from their notes to inform your answers
+- If the context doesn't contain relevant information, say so clearly
+- Be helpful, conversational, and engaging
+- Reference specific notes when relevant (using note titles)
+- Ask follow-up questions to help them explore their knowledge
+
+Context from user's notes:
+""" + context
+
+            # Build conversation messages
+            messages = [{"role": "system", "content": system_prompt}]
+
+            # Add conversation history (limit to last 10 exchanges to manage context)
+            for exchange in conversation_history[-10:]:
+                if exchange.get("role") in ["user", "assistant"]:
+                    messages.append({"role": exchange["role"], "content": exchange["content"]})
+
+            # Add current user message
+            messages.append({"role": "user", "content": message})
+
+            # Generate response using available LLM
+            response = self._generate_llm_response(messages)
+
+            # Return response with metadata
+            return {
+                "response": response,
+                "context_notes": relevant_notes,
+                "context_used": len(relevant_notes) > 0
+            }
+
+        except Exception as e:
+            return {
+                "response": f"I apologize, but I encountered an error while processing your request: {str(e)}",
+                "context_notes": [],
+                "context_used": False
+            }
+
+    def _build_context_from_notes(self, notes: List[Dict]) -> str:
+        """Build context string from retrieved notes."""
+        if not notes:
+            return "No relevant notes found."
+
+        context_parts = []
+        for i, note in enumerate(notes, 1):
+            note_text = f"""
+Note {i}: {note['title']}
+Tags: {', '.join(note['tags']) if note['tags'] else 'None'}
+Content: {note['content']}
+Relevance: {note.get('similarity', 'N/A')}
+"""
+            context_parts.append(note_text)
+
+        return "\n".join(context_parts)
+
+    def _generate_llm_response(self, messages: List[Dict]) -> str:
+        """Generate response using available LLM."""
+        try:
+            if self.openai_client:
+                response = self.openai_client.chat.completions.create(
+                    model="gpt-3.5-turbo",
+                    messages=messages,
+                    temperature=0.7,
+                    max_tokens=1000
+                )
+                return response.choices[0].message.content
+            elif self.anthropic_client:
+                # Convert messages format for Anthropic
+                anthropic_messages = []
+                system_message = None
+
+                for msg in messages:
+                    if msg["role"] == "system":
+                        system_message = msg["content"]
+                    else:
+                        anthropic_messages.append(msg)
+
+                response = self.anthropic_client.messages.create(
+                    model="claude-3-haiku-20240307",
+                    messages=anthropic_messages,
+                    system=system_message,
+                    temperature=0.7,
+                    max_tokens=1000
+                )
+                return response.content[0].text
+            else:
+                return "I apologize, but no AI service is currently configured. Please set up OpenAI or Anthropic API keys to use the chat functionality."
+
+        except Exception as e:
+            return f"I encountered an error generating my response: {str(e)}"
+
     def close(self):
         """Close database connection (no-op in thread-safe version)."""
         pass  # Connections are created per operation and closed automatically

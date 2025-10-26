@@ -11,6 +11,7 @@ class NoteGraphUI:
     def __init__(self):
         """Initialize the Gradio interface for NoteGraph."""
         self.ng = NoteGraph()
+        self.conversation_history = []
 
         # Initialize LLM clients if API keys are available
         openai_key = os.getenv("OPENAI_API_KEY")
@@ -348,6 +349,57 @@ class NoteGraphUI:
         except Exception as e:
             return f"❌ Error removing all notes: {str(e)}"
 
+    def chat_with_ruby_ui(self, message: str, history: List, context_limit: int) -> Tuple[List, str, str]:
+        """Chat with Ruby AI using RAG system."""
+        if not message.strip():
+            return history, "Please enter a message.", ""
+
+        try:
+            # Convert Gradio history format to our format
+            conversation_history = []
+            for user_msg, assistant_msg in history:
+                conversation_history.append({"role": "user", "content": user_msg})
+                if assistant_msg:
+                    conversation_history.append({"role": "assistant", "content": assistant_msg})
+
+            # Get response from Ruby AI
+            result = self.ng.chat_with_rag(message, conversation_history, context_limit)
+
+            # Add user message and response to history
+            history.append([message, result["response"]])
+
+            # Format context information
+            context_info = ""
+            if result["context_used"] and result["context_notes"]:
+                context_info = f"📚 Used {len(result['context_notes'])} notes as context:\n"
+                for note in result["context_notes"][:3]:  # Show top 3 notes
+                    context_info += f"• {note['title']} (similarity: {note.get('similarity', 'N/A')})\n"
+            else:
+                context_info = "💭 No specific notes were used as context for this response."
+
+            return history, "", context_info
+
+        except Exception as e:
+            error_msg = f"Error: {str(e)}"
+            history.append([message, f"I apologize, but I encountered an error: {error_msg}"])
+            return history, "", "❌ Error occurred during chat."
+
+    def clear_chat_ui(self) -> Tuple[List, str]:
+        """Clear chat history."""
+        self.conversation_history = []
+        return [], "Chat history cleared."
+
+    def get_chat_status_ui(self) -> str:
+        """Get chat system status."""
+        openai_key = os.getenv("OPENAI_API_KEY")
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+
+        if openai_key or anthropic_key:
+            provider = "OpenAI" if openai_key else "Anthropic"
+            return f"✅ Ruby AI is ready! Using {provider} for responses.\n💬 You can ask questions about your notes, request summaries, or get help with Ruby programming."
+        else:
+            return "⚠️ Ruby AI requires an API key to function.\nPlease set OPENAI_API_KEY or ANTHROPIC_API_KEY environment variable to enable chat functionality."
+
     def create_interface(self):
         """Create the Gradio interface."""
         with gr.Blocks(title="NoteGraph - Knowledge Graph Notes") as interface:
@@ -406,7 +458,70 @@ class NoteGraphUI:
                             generate_summary_btn = gr.Button("Generate Summary")
                             summary_output = gr.TextArea(label="Generated Summary", lines=15, interactive=False)
 
-                # Tab 5: Remove Knowledge
+                # Tab 5: Ruby AI Chat
+                with gr.Tab("🤖 Ruby AI Chat"):
+                    gr.Markdown("### 💬 Chat with Ruby AI - Your Knowledge Assistant")
+                    gr.Markdown("Ruby AI uses your Graph Notes as context to provide personalized assistance. Ask questions about your notes, request summaries, or get help with Ruby programming!")
+
+                    with gr.Row():
+                        with gr.Column(scale=3):
+                            # Chat interface
+                            chatbot = gr.Chatbot(
+                                label="Ruby AI Conversation",
+                                height=500,
+                                show_copy_button=True,
+                                bubble_full_width=False
+                            )
+
+                            with gr.Row():
+                                msg_input = gr.Textbox(
+                                    label="Your Message",
+                                    placeholder="Ask Ruby anything about your notes or Ruby programming...",
+                                    lines=2,
+                                    scale=4
+                                )
+                                send_btn = gr.Button("Send", variant="primary", scale=1)
+
+                            with gr.Row():
+                                clear_btn = gr.Button("🗑️ Clear Chat", variant="secondary")
+                                context_limit = gr.Slider(
+                                    minimum=1,
+                                    maximum=10,
+                                    value=5,
+                                    step=1,
+                                    label="Context Notes Limit",
+                                    info="How many notes to use as context"
+                                )
+
+                        with gr.Column(scale=1):
+                            # Status and context panel
+                            gr.Markdown("### 📊 Chat Status")
+                            chat_status = gr.Textbox(
+                                label="System Status",
+                                value=self.get_chat_status_ui(),
+                                lines=3,
+                                interactive=False
+                            )
+
+                            gr.Markdown("### 📚 Context Used")
+                            context_display = gr.Textbox(
+                                label="Retrieved Context",
+                                value="Start a conversation to see context information...",
+                                lines=8,
+                                interactive=False,
+                                max_lines=12
+                            )
+
+                            gr.Markdown("### 💡 Tips")
+                            gr.Markdown("""
+                            • Ask specific questions about your notes
+                            • Request summaries of topics
+                            • Explore connections between ideas
+                            • Get Ruby programming help
+                            • Use natural language - Ruby understands context!
+                            """)
+
+                # Tab 6: Remove Knowledge
                 with gr.Tab("🗑️ Remove Knowledge"):
                     gr.Markdown("### Remove Notes and Knowledge")
                     gr.Markdown("⚠️ **Warning**: These actions cannot be undone!")
@@ -501,6 +616,24 @@ class NoteGraphUI:
             refresh_all_btn.click(
                 fn=self.visualize_graph_ui,
                 outputs=graph_plot
+            )
+
+            # Ruby AI Chat event handlers
+            msg_input.submit(
+                fn=self.chat_with_ruby_ui,
+                inputs=[msg_input, chatbot, context_limit],
+                outputs=[chatbot, msg_input, context_display]
+            )
+
+            send_btn.click(
+                fn=self.chat_with_ruby_ui,
+                inputs=[msg_input, chatbot, context_limit],
+                outputs=[chatbot, msg_input, context_display]
+            )
+
+            clear_btn.click(
+                fn=self.clear_chat_ui,
+                outputs=[chatbot, chat_status]
             )
 
             # Load initial data
